@@ -575,8 +575,13 @@ function collectFilteredText(root: HTMLElement): string {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const chunks: string[] = [];
   while (walker.nextNode()) {
-    if (isWamofaNode(walker.currentNode)) continue;
-    const text = walker.currentNode.textContent?.trim() ?? '';
+    const node = walker.currentNode;
+    if (isWamofaNode(node)) continue;
+    // WhatsApp 新版 SVG 图标内含 <title>tail-in</title>、<title>ic-play-arrow-filled</title> 等，
+    // 绝不能把 SVG / 样式 / 脚本里的文本当成消息正文送去翻译。
+    const parent = node instanceof Element ? node : node.parentElement;
+    if (parent?.closest('svg, style, script, noscript')) continue;
+    const text = node.textContent?.trim() ?? '';
     if (!text || looksLikeIcon(text) || looksLikeTimestamp(text)) continue;
     chunks.push(text);
   }
@@ -584,7 +589,11 @@ function collectFilteredText(root: HTMLElement): string {
 }
 
 function looksLikeIcon(text: string): boolean {
-  return /^[\uE000-\uF8FF\u200B-\u200D\uFEFF]+$/.test(text) || /^wds-/.test(text);
+  return (
+    /^[\uE000-\uF8FF\u200B-\u200D\uFEFF]+$/.test(text) ||
+    /^(?:wds-|ic-|tail-(?:in|out)$)/i.test(text) ||
+    /^\d+(?:\.\d+)?[×x]$/i.test(text)
+  );
 }
 
 function looksLikeTimestamp(text: string): boolean {

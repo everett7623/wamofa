@@ -18,10 +18,16 @@ export const PAGE_CSS = `
   margin-right: var(--wamofa-sidebar-width) !important;
 }
 
+/* 从靠近气泡的一侧锚定（留出 WhatsApp 原生悬停表情按钮的空间）并向外侧延展，
+   避免多按钮工具栏（如语音消息）反向内缩覆盖原生笑脸按钮。
+   文字消息挂在内层文本容器（距气泡边缘有内边距，用 44px）；
+   语音/媒体消息挂在外层气泡容器（无内边距缩进，用 36px），保证两者与官方笑脸间距一致。 */
 .wamofa-toolbar {
+  --wamofa-toolbar-offset: 44px;
   position: absolute;
   top: 50%;
-  right: -70px;
+  left: calc(100% + var(--wamofa-toolbar-offset));
+  right: auto;
   z-index: 50;
   display: flex;
   flex-direction: row;
@@ -32,10 +38,13 @@ export const PAGE_CSS = `
   transform: translateY(-50%);
   pointer-events: none;
 }
+.wamofa-toolbar.is-outer-host {
+  --wamofa-toolbar-offset: 36px;
+}
 .wamofa-toolbar.is-out {
-  right: auto;
-  left: -70px;
-  flex-direction: row;
+  left: auto;
+  right: calc(100% + var(--wamofa-toolbar-offset));
+  flex-direction: row-reverse;
 }
 html.wamofa-translations-hidden .wamofa-toolbar,
 html.wamofa-translations-hidden .wamofa-result {

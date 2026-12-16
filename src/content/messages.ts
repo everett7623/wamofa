@@ -71,24 +71,29 @@ function cacheKey(msgId: string): string {
   return `${chatId}::${context}::${msgId}`;
 }
 
-function normalizeToolbarHost(bubble: HTMLElement): HTMLElement {
+function normalizeToolbarHost(bubble: HTMLElement): {
+  host: HTMLElement;
+  isInnerTextHost: boolean;
+} {
   // 优先查找文本容器
   const text = bubble.querySelector<HTMLElement>(
     'span.selectable-text.copyable-text, span.selectable-text, .copyable-text',
   );
 
   if (text) {
-    // 文本消息：挂载到 [data-pre-plain-text] 或其父元素
-    return text.closest<HTMLElement>('[data-pre-plain-text]') ?? text.parentElement ?? bubble;
+    // 文本消息：挂载到 [data-pre-plain-text] 或其父元素（位于气泡内边距内侧）
+    return {
+      host: text.closest<HTMLElement>('[data-pre-plain-text]') ?? text.parentElement ?? bubble,
+      isInnerTextHost: true,
+    };
   }
 
-  // 文档消息（PDF/图片/视频等）：查找消息内容容器
-  // 通常在 .message-out 或 .message-in 的第一个直接子元素
+  // 语音 / 文档消息（PDF/图片/视频等）：挂载到外层消息内容容器（无文本内边距缩进）
   const messageContainer = bubble.querySelector<HTMLElement>(
     '[data-testid="msg-container"], .copyable-area, [role="row"] > div:first-child',
   );
 
-  return messageContainer ?? bubble;
+  return { host: messageContainer ?? bubble, isInnerTextHost: false };
 }
 
 export function enhanceMessages(state: PublicState): void {
@@ -131,11 +136,23 @@ function enhanceBubble(
     renderedResultKey.delete(bubble);
   }
 
-  const host = normalizeToolbarHost(bubble);
+  const { host, isInnerTextHost } = normalizeToolbarHost(bubble);
   let toolbar = bubble.querySelector<HTMLElement>('.wamofa-toolbar');
   if (!toolbar) {
     bubble.setAttribute(ENHANCED, '1');
     toolbar = document.createElement('div');
+    host.append(toolbar);
+    ensureRelativeHost(host);
+  } else if (toolbar.parentElement !== host) {
+    host.append(toolbar);
+    ensureRelativeHost(host);
+  }
+  const outgoing = isOutgoing(bubble);
+  toolbar.className = `wamofa-toolbar${outgoing ? ' is-out' : ''}${isInnerTextHost ? '' : ' is-outer-host'}`;
+
+  const voice = isVoiceMessage(bubble);
+  const existingTranslate = toolbar.querySelector<HTMLButtonElement>('[data-kind="translate"]');
+  if (!existingTranslate) {
     const translateBtn = document.createElement('button');
     translateBtn.className = 'wamofa-icon-btn';
     translateBtn.type = 'button';
@@ -149,18 +166,10 @@ function enhanceBubble(
       void runTranslate(bubble, true);
     });
     toolbar.append(translateBtn);
-
-    host.append(toolbar);
-    ensureRelativeHost(host);
-  } else if (toolbar.parentElement !== host) {
-    host.append(toolbar);
-    ensureRelativeHost(host);
   }
-  const outgoing = isOutgoing(bubble);
-  toolbar.className = `wamofa-toolbar${outgoing ? ' is-out' : ''}`;
 
   const existingVoice = toolbar.querySelector<HTMLButtonElement>('[data-kind="voice"]');
-  if (isVoiceMessage(bubble) && !existingVoice) {
+  if (voice && !existingVoice) {
     const voiceBtn = document.createElement('button');
     voiceBtn.className = 'wamofa-icon-btn ghost';
     voiceBtn.type = 'button';
@@ -173,8 +182,9 @@ function enhanceBubble(
       event.stopPropagation();
       void runTranscribe(bubble);
     });
+    // 两个按钮都由插件注入，放在官方表情按钮外侧：翻译在前、语音转写在后。
     toolbar.append(voiceBtn);
-  } else if (!isVoiceMessage(bubble) && existingVoice) {
+  } else if (!voice && existingVoice) {
     existingVoice.remove();
   }
 
@@ -183,7 +193,7 @@ function enhanceBubble(
 
   // 必须是「明确的来消息」才自动翻译：!outgoing 在消息刚发出、
   // WhatsApp 尚未标记方向的窗口里为真，会把自己发的内容也翻一遍。
-  if (autoTranslate && isIncoming(bubble) && !cached && !autoAttempted.has(key)) {
+  if (autoTranslate && !voice && isIncoming(bubble) && !cached && !autoAttempted.has(key)) {
     void runTranslate(bubble, false);
   }
 }
@@ -215,7 +225,13 @@ async function runTranslate(bubble: HTMLElement, force: boolean): Promise<void> 
   if (!force && (translationCache.has(key) || autoAttempted.has(key))) return;
 
   const text = getMessageText(bubble);
-  if (!shouldTranslate(text)) return;
+  if (!shouldTranslate(text)) {
+    // 语音消息没有文字正文，手动点翻译图标时直接走「转写 + 翻译」流程。
+    if (force && isVoiceMessage(bubble)) {
+      await runTranscribe(bubble);
+    }
+    return;
+  }
   if (!state.settings.hasKey) {
     const credential =
       state.settings.authMode === 'projectKey' ? 'Project Key' : 'API Key';
