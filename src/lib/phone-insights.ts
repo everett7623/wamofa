@@ -581,6 +581,29 @@ function formatLocalTime(timezone: string): { localTime: string; localHour: numb
   }
 }
 
+/**
+ * 仅从自由文本（联系人名称、Header 文本等）中提取带明确国际前缀（`+` 或 `00`）的号码。
+ * 不带前缀的纯数字（如备注里的日期 `20260807`、`2026-08-07`、订单号）绝不当成电话号码，
+ * 避免被国家前缀表误判（例如 `20260807` 被误判为 `+20` 埃及）。
+ */
+export function extractExplicitIntlPhone(text: string): string | null {
+  if (!text) return null;
+  const pattern = /(?:^|[^\dA-Za-z])(?:\+|00)\s?(\d[\d\s()-]{5,20}\d)(?!\d)/g;
+  for (const match of text.matchAll(pattern)) {
+    const raw = match[1] ?? '';
+    const digits = raw.replace(/\D/g, '').replace(/^0+/, '');
+    if (digits.length < 7 || digits.length > 15) continue;
+    try {
+      const parsed = parsePhoneNumberFromString(`+${digits}`);
+      if (parsed && !parsed.isPossible()) continue;
+    } catch {
+      // ignore metadata edge cases and fall back to length bounds
+    }
+    return digits;
+  }
+  return null;
+}
+
 export function getPhoneInsights(input: {
   chatId?: string | null;
   title?: string;
@@ -590,7 +613,7 @@ export function getPhoneInsights(input: {
   const chatPhone = input.chatId?.startsWith('phone:')
     ? input.chatId.slice('phone:'.length)
     : '';
-  const titleDigits = (input.title ?? '').match(/\+?\d[\d\s-]{7,}\d/)?.[0] ?? '';
+  const titleDigits = extractExplicitIntlPhone(input.title ?? '') ?? '';
   // 手动号码优先，但同样要过 extractDigits 与位数校验：
   // 未校验的 4 位输入会命中国家前缀表，给出完全错误的国家和时区。
   const phone = pickPhoneCandidate(

@@ -1,3 +1,4 @@
+import { extractExplicitIntlPhone } from '~/lib/phone-insights';
 import { getSavedContactPhone } from '~/wa/contact-phone';
 
 export const NS = 'wamofa';
@@ -178,7 +179,7 @@ export function getHeaderTitle(): string {
 
 function preferRicherTitle(a: string, b: string): string {
   const score = (s: string) =>
-    (hasFlagEmoji(s) ? 4 : 0) + (extractPhoneFromText(s) ? 2 : 0) + Math.min(s.length, 40) / 40;
+    (hasFlagEmoji(s) ? 4 : 0) + (extractExplicitIntlPhone(s) ? 2 : 0) + Math.min(s.length, 40) / 40;
   if (!a) return b;
   if (!b) return a;
   return score(b) > score(a) ? b : a;
@@ -196,7 +197,7 @@ function extractFirstFlag(text: string): string {
   }
 }
 
-/** Best-effort phone from URL / DOM data-id / header / title digits. */
+/** Best-effort phone from URL / DOM data-id / IDB / explicit intl title. */
 export function getHeaderPhone(): string | null {
   try {
     const fromUrl = new URL(location.href).searchParams.get('phone');
@@ -208,17 +209,20 @@ export function getHeaderPhone(): string | null {
     // ignore
   }
 
-  const title = getHeaderTitle();
-  const fromTitle = extractPhoneFromText(title);
-  if (fromTitle) return fromTitle;
-
+  // 真实数据源（DOM data-id、已打开的联系人信息抽屉、IndexedDB model-storage）优先于标题文本，
+  // 防止已保存联系人备注名中的日期/编号抢先命中。
   const fromDom = extractPhoneFromWaDom();
   if (fromDom) return fromDom;
+
+  const title = getHeaderTitle();
 
   // Saved contacts increasingly expose only an @lid privacy id in the DOM.
   // Resolve the real PN from WhatsApp's same-origin, read-only model storage.
   const fromSavedContact = getSavedContactPhone(title);
   if (fromSavedContact) return fromSavedContact;
+
+  const fromTitle = extractExplicitIntlPhone(title);
+  if (fromTitle) return fromTitle;
 
   const header = getHeader();
   if (!header) return null;
@@ -227,9 +231,15 @@ export function getHeaderPhone(): string | null {
     ...header.querySelectorAll<HTMLElement>('[title], span[dir="auto"], a, [data-testid]'),
   ];
   for (const el of candidates) {
-    const raw = `${el.getAttribute('title') ?? ''} ${el.textContent ?? ''} ${el.getAttribute('href') ?? ''}`.trim();
-    const digits = extractPhoneFromText(raw);
-    if (digits) return digits;
+    for (const raw of [
+      el.getAttribute('title'),
+      el.textContent,
+      el.getAttribute('href'),
+    ]) {
+      if (!raw) continue;
+      const digits = extractExplicitIntlPhone(raw);
+      if (digits) return digits;
+    }
   }
   return null;
 }
@@ -319,9 +329,15 @@ function extractPhoneFromWaDom(): string | null {
     if (!isVisible(root)) continue;
     const exactNodes = root.querySelectorAll<HTMLElement>('span[dir="auto"], [title], a[href]');
     for (const node of exactNodes) {
-      const raw = `${node.getAttribute('title') ?? ''} ${(node.textContent ?? '').trim()} ${node.getAttribute('href') ?? ''}`;
-      const exact = extractExactPhone(raw);
-      if (exact) return exact;
+      for (const candidate of [
+        node.getAttribute('title'),
+        node.textContent,
+        node.getAttribute('href'),
+      ]) {
+        if (!candidate) continue;
+        const exact = extractExactPhone(candidate);
+        if (exact) return exact;
+      }
     }
   }
 
@@ -363,10 +379,9 @@ function extractPhoneFromCurrentMessageIds(): string | null {
 
 function extractExactPhone(raw: string): string | null {
   const text = raw.trim();
-  const phoneOnly = text.match(/^\s*(?:tel:)?\+?[\d\s()-]{7,22}\s*$/i);
+  const phoneOnly = text.match(/^\s*(?:tel:)?(?:\+|00)[\d\s()-]{6,22}\s*$/i);
   if (!phoneOnly) return null;
-  const digits = text.replace(/\D/g, '');
-  return digits.length >= 7 && digits.length <= 15 ? digits : null;
+  return extractExplicitIntlPhone(text);
 }
 
 /** Parse `false_6011...@c.us_...`, `6011...@c.us`, `wa.me/6011...`, etc. */
@@ -384,20 +399,6 @@ function extractPhoneFromWaId(raw: string): string | null {
     if (digits.length >= 8 && digits.length <= 15) return digits;
   }
   return null;
-}
-
-function extractPhoneFromText(text: string): string | null {
-  if (!text) return null;
-  const match = text.match(/\+?\d[\d\s()-]{6,}\d/);
-  if (match) {
-    const digits = match[0].replace(/\D/g, '');
-    if (digits.length >= 7 && digits.length <= 15) return digits;
-  }
-  const normalized = text.replace(/[^\d+]/g, '');
-  if (!normalized) return null;
-  const digits = normalized.replace(/\D/g, '');
-  if (digits.length < 7 || digits.length > 15) return null;
-  return digits;
 }
 
 export function getMessagePane(): HTMLElement | null {
